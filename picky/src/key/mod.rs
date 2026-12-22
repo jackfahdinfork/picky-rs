@@ -208,7 +208,9 @@ impl TryFrom<&'_ PrivateKey> for RsaPublicKey {
 
 /// Rejects primes that cannot fit in the public modulus width used during RSA import.
 fn check_rsa_private_key(key: &picky_asn1_x509::RsaPrivateKey) -> Result<(), KeyError> {
-    let bits = |value: &IntegerAsn1| BoxedUint::from_be_slice_vartime(value.as_unsigned_bytes_be()).bit_width_vartime();
+    let bits = |value: &IntegerAsn1| {
+        zeroize::Zeroizing::new(BoxedUint::from_be_slice_vartime(value.as_unsigned_bytes_be())).bit_width_vartime()
+    };
     check_rsa_prime_widths(bits(&key.modulus), [bits(&key.prime_1), bits(&key.prime_2)])
 }
 
@@ -732,7 +734,14 @@ impl PrivateKey {
         let public_exponent = key.e();
         let private_exponent = key.d();
 
-        let primes: Vec<BoxedUint> = key.primes().iter().map(|prime| prime.as_ref().clone()).collect();
+        // UNTESTED: Keep the cloned primes in a zeroizing guard on both success and error.
+        // When changing this conversion, check that no temporary secret outlives the guard.
+        let primes = zeroize::Zeroizing::new(
+            key.primes()
+                .iter()
+                .map(|prime| prime.as_ref().clone())
+                .collect::<Vec<_>>(),
+        );
 
         Self::from_rsa_components(modulus, public_exponent, private_exponent, &primes)
     }
