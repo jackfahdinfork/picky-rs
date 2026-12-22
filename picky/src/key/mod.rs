@@ -169,7 +169,8 @@ impl TryFrom<&'_ PrivateKey> for RsaPrivateKey {
                 let p1 = BoxedUint::from_be_slice_vartime(key.prime_1.as_unsigned_bytes_be());
                 let p2 = BoxedUint::from_be_slice_vartime(key.prime_2.as_unsigned_bytes_be());
 
-                RsaPrivateKey::from_components(
+                // Always use the public modulus width, including for legacy keys with uneven primes.
+                RsaPrivateKey::from_components_with_wide_primes(
                     BoxedUint::from_be_slice_vartime(key.modulus.as_unsigned_bytes_be()),
                     BoxedUint::from_be_slice_vartime(key.public_exponent.as_unsigned_bytes_be()),
                     BoxedUint::from_be_slice_vartime(key.private_exponent.as_unsigned_bytes_be()),
@@ -205,22 +206,18 @@ impl TryFrom<&'_ PrivateKey> for RsaPublicKey {
     }
 }
 
-/// Refuses an RSA private key with unbalanced primes.
-///
-/// The rsa crate builds a two-prime key only when each prime fits in `ceil(bits(n) / 2)` bits (`from_components`).
-/// Such a key would load, then fail to sign, decrypt or export.
+/// Rejects primes that cannot fit in the public modulus width used during RSA import.
 fn check_rsa_private_key(key: &picky_asn1_x509::RsaPrivateKey) -> Result<(), KeyError> {
     let bits = |value: &IntegerAsn1| BoxedUint::from_be_slice_vartime(value.as_unsigned_bytes_be()).bit_width_vartime();
     check_rsa_prime_widths(bits(&key.modulus), [bits(&key.prime_1), bits(&key.prime_2)])
 }
 
 fn check_rsa_prime_widths(modulus_bits: u32, prime_bits: [u32; 2]) -> Result<(), KeyError> {
-    let limit = modulus_bits.div_ceil(2);
-    if prime_bits.iter().all(|&bits| bits <= limit) {
+    if prime_bits.iter().all(|&bits| bits <= modulus_bits) {
         Ok(())
     } else {
         Err(KeyError::Rsa {
-            context: "unbalanced primes are not supported".to_owned(),
+            context: "a prime exceeds the modulus width".to_owned(),
         })
     }
 }
@@ -1386,12 +1383,25 @@ mod tests {
     }
 
     // oracle: reference RustCrypto/RSA@48270237f4cd:src/private_key.rs
+    // oracle: property round-trip
     #[test]
-    fn rsa_key_with_unbalanced_primes_is_refused() {
-        // The 1032-bit prime does not fit in ceil(2048 / 2) bits.
-        let error = PrivateKey::from_pem_str(picky_test_data::RSA_2048_UNBALANCED_PK).unwrap_err();
+    fn legacy_rsa_key_with_unbalanced_primes_round_trips_through_pkcs8() {
+        let key = PrivateKey::from_pem_str(picky_test_data::RSA_2048_UNBALANCED_PK).unwrap();
+        let encoded = zeroize::Zeroizing::new(key.to_pkcs8().unwrap());
+        let imported = PrivateKey::from_pkcs8(&*encoded).unwrap();
+        RsaPrivateKey::try_from(&imported).unwrap().validate().unwrap();
+        assert_eq!(key.to_public_key().unwrap(), imported.to_public_key().unwrap());
+    }
 
-        assert!(matches!(error, KeyError::Rsa { .. }), "{error}");
+    // oracle: mutant accepting a prime wider than the modulus during component import
+    #[test]
+    fn rsa_components_with_an_oversized_prime_are_refused() {
+        let modulus = BoxedUint::from(15u32);
+        let exponent = BoxedUint::from(3u32);
+        let primes = [BoxedUint::from(17u32), BoxedUint::from(5u32)];
+
+        let result = PrivateKey::from_rsa_components(&modulus, &exponent, &exponent, &primes);
+        assert!(matches!(result, Err(KeyError::Rsa { .. })));
     }
 
     // oracle: regression Devolutions/picky-rs#601

@@ -822,9 +822,13 @@ pub mod tests {
 
     // oracle: reference RustCrypto/RSA@48270237f4cd:src/private_key.rs
     #[test]
-    fn rsa_key_with_unbalanced_primes_is_refused() {
+    fn legacy_rsa_key_with_unbalanced_primes_imports() {
         // The 1032-bit prime does not fit in ceil(2048 / 2) bits.
-        SshPrivateKey::from_pem_str(picky_test_data::SSH_PRIVATE_KEY_RSA_2048_UNBALANCED, None).unwrap_err();
+        let key = SshPrivateKey::from_pem_str(picky_test_data::SSH_PRIVATE_KEY_RSA_2048_UNBALANCED, None).unwrap();
+        rsa::PrivateKey::try_from(key.inner_key().unwrap())
+            .unwrap()
+            .validate()
+            .unwrap();
     }
 
     // oracle: reference RustCrypto/RSA@48270237f4cd:src/private_key.rs
